@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { run } from '../setup.mjs';
+import { prepare, createScan, defaults, bridge } from '../engine.js';
+
+const protectedFields = [{sticky:2}, {group:'测试'}, {cooldown:1}, {delay:1}, {matchWholeWords:true},
+    {key:['{{char}}','港口']}, {key:['/a/i','港口']}, {key:['abc','港口']}, {disable:true}];
+for (const opt of protectedFields) {
+    const entry = { key:['西山','兄弟'], ...opt };
+    const list = [entry];
+    assert.equal(prepare([list],false),0);
+    assert.equal(list[0],entry);
+}
+assert.equal(prepare([[{key:['东西','南北']}]],true),0);
+const stats = {plain:0,reused:0,skipped:0};
+const scan = createScan({ mainApi:'openai',getTokenizerModel:()=> 'gpt-4o' }, defaults, stats);
+for (const k of ['{{user}}','<BOT>','/word/i','{x}',null]) assert.equal(scan.key(k,()=>42),42);
+assert.equal(scan.key('王城',()=>42),'王城');
+assert.equal(scan.fits('一\n',36,1),false);
+assert.equal(scan.fits('一\n',37,2),true);
+assert.equal(createScan({mainApi:'openai',getTokenizerModel:()=> 'claude'},defaults,stats).fits('x\n',200,1),false);
+assert.equal(createScan({}, {...defaults, enabled:false},stats),null);
+console.log('Key guard, budget and disabled-mode tests passed');
+if (!process.argv[2]) process.exit(0);
+
+// Supply a trusted local copy of the original world-info.js.
+// Exercise its scan loop and classes with deterministic external dependencies.
+const source = fs.readFileSync(process.argv[2],'utf8');
+const root = fs.mkdtempSync(path.join(os.tmpdir(),'wbb-'));
+const dir = path.join(root,'public','scripts');
+const file = path.join(dir,'world-info.js');
+fs.mkdirSync(dir,{recursive:true});
+const version = path.basename(process.argv[2]).match(/^(1\.\d+\.\d+)\.js$/)?.[1] ?? '1.19.1';
+fs.writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'sillytavern',version,type:'module'}));
+fs.writeFileSync(file,source);
+run('install',root);
+assert.equal(fs.readFileSync(file,'utf8'),source);
+run('enhance',root);
+const patched = fs.readFileSync(file,'utf8');
+assert.throws(()=>run('enhance',root));
+fs.appendFileSync(file,'\n// later user change');
+assert.throws(()=>run('restore',root));
+fs.writeFileSync(file,patched);
+run('restore',root);
+assert.equal(fs.readFileSync(file,'utf8'),source);
+console.log('Installer, overwrite guard and byte-for-byte restore passed');
+
+const book = Array.from({length:650},(_,uid)=>({
+    uid, world:'试验', order:1000-uid, key:['海港'+uid+'号','南山'+uid+'号','码头'+uid+'号','哨所'+uid+'号'],
+    content:'居民'+uid, decorators:[], position:0, hash:uid,
+}));
+Object.assign(book[0],{constant:true,content:'南山500号'});
+Object.assign(book[1],{key:['{{char}}'],content:'哨所600号'});
+Object.assign(book[2],{key:['/Sea/i'],position:1});
+Object.assign(book[3],{key:['码头'],selective:true,keysecondary:['北风','北门'],selectiveLogic:0});
+Object.assign(book[4],{key:['码头'],selective:true,keysecondary:['北风','北门'],selectiveLogic:3});
+Object.assign(book[5],{key:['码头'],disable:true});
+Object.assign(book[6],{key:['码头'],delay:10});
+Object.assign(book[7],{key:['海风'],matchScenario:true});
+Object.assign(book[8],{key:['海风']});
+Object.assign(book[9],{key:['前文'],scanDepth:1});
+Object.assign(book[10],{key:['前文'],scanDepth:2});
+Object.assign(book[11],{key:['sea'],matchWholeWords:true});
+Object.assign(book[12],{key:['Sea'],caseSensitive:true});
+Object.assign(book[13],{key:['北风'],delayUntilRecursion:1});
+const chat = ['小明 sea 北风 ' + book.slice(20,140).map(e=>e.key[2]).join(' '), '前文'];
+function section(text,a,b) {
+    const i = text.indexOf(a);
+    const j = text.indexOf(b,i);
+    assert(i>=0 && j>i,a);
+    return text.slice(i,j).replace(/^export /gm,'');
+}
+async function check(src, mode, max) {
+    let macros=0, tokens=0, loops=0;
+    const entries=structuredClone(book);
+    if (mode==='normal') prepare([entries],false);
+    const m={plain:0,reused:0,skipped:0};
+    const ctx={ extensionPrompts:{},mainApi:'openai', getTokenizerModel:()=> 'gpt-4o' };
+    globalThis[bridge] = c=>createScan(c,{...defaults,enabled:mode!=='off'},m);
+    const env={
+        getContext:()=>ctx, chat_metadata:{}, shouldWIAddPrompt:false, regex_placement:{},
+        eventSource:{emit:async()=>{loops++;}},event_types:{}, getSortedEntries:async()=>entries,
+        getRegexedString:s=>s, sortFn:(a,b)=>b.order-a.order, escapeRegex:s=>s, MAX_SCAN_DEPTH:1000,
+        substituteParams:s=>{macros++;return s.replaceAll('{{char}}','小明');},
+        getTokenCountAsync:async s=>{tokens++;return s.length?Buffer.byteLength(s)+6:0;},
+        console:{log(){},debug(){},warn(){},error:console.error},
+    };
+    const body=[
+        section(src,'export const world_info_insertion_strategy','const WI_ENTRY_HEADER_TEMPLATE'),
+        section(src,'export let world_info =','const saveWorldDebounced'),
+        section(src,'class WorldInfoBuffer','export function getWorldInfoSettings'),
+        section(src,'export const world_info_position','export const wi_anchor_position'),
+        src.match(/export function parseRegexFromString[^]*?\n\}/)[0].slice(7),
+        section(src,'export async function checkWorldInfo','function convertAgnaiMemoryBook'),
+        'world_info_recursive=true;return checkWorldInfo;',
+    ].join('\n');
+    const execute = new Function(...Object.keys(env),body)(...Object.values(env));
+    const result=await execute(chat,max,false,{scenario:'海风',trigger:'normal'});
+    const ids=Array.from(result.allActivatedEntries,e=>e.uid);
+    return { signature:[ids,result.worldInfoBefore,result.worldInfoAfter,loops], macros,tokens,loops,active:ids.length,...m };
+}
+for (const max of [65536,1024]) {
+    const base=await check(source,'base',max);
+    for (const mode of ['base','normal','enhanced','off']) {
+        const data=await check(['base','normal'].includes(mode)?source:patched,mode,max);
+        assert.deepEqual(data.signature,base.signature);
+        if(mode==='off') assert.equal(data.macros,base.macros);
+        if(mode==='enhanced') assert(data.macros<base.macros && data.tokens<base.tokens);
+        if(mode==='normal') assert(data.macros<base.macros);
+        const {signature,...numbers}=data;
+        console.log(max,mode,JSON.stringify(numbers));
+    }
+    if (max===65536) {
+        for(const id of [0,1,2,3,7,10,11,13,500,600]) assert(base.signature[0].includes(id),String(id));
+        for(const id of [4,5,6,8,9,12]) assert(!base.signature[0].includes(id),String(id));
+    }
+}
+assert.equal(book.length,650);
+assert.equal(book[500].key.length,4);
+console.log('650-entry scan equivalence passed');

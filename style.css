@@ -1,0 +1,6 @@
+#worldbook-boost .wbb-mode { font-size: .84em; opacity: .8; margin: 0 auto 0 .65em; }
+#worldbook-boost output { display: block; padding: .8em 1em; margin: .65em 0; border-radius: 8px;
+  background: rgba(127,127,127,.12); font-size: .93em; font-variant-numeric: tabular-nums;
+  line-height: 1.7; white-space: pre-line; }
+#worldbook-boost small { display: block; opacity: .8; line-height: 1.5; }
+#worldbook-boost select { margin: .25em 0; }
