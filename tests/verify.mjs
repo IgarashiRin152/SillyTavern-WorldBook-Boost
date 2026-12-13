@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { run } from '../setup.mjs';
-import { prepare, createScan, defaults, bridge } from '../engine.js';
+import { prepare, createScan, defaults, bridge, searchText, screenInitial, screenNext } from '../engine.js';
 
 const protectedFields = [{sticky:2}, {group:'测试'}, {cooldown:1}, {delay:1}, {matchWholeWords:true},
     {key:['{{char}}','港口']}, {key:['/a/i','港口']}, {key:['abc','港口']}, {disable:true}];
@@ -22,6 +22,20 @@ assert.equal(scan.fits('一\n',36,1),false);
 assert.equal(scan.fits('一\n',37,2),true);
 assert.equal(createScan({mainApi:'openai',getTokenizerModel:()=> 'claude'},defaults,stats).fits('x\n',200,1),false);
 assert.equal(createScan({}, {...defaults, enabled:false},stats),null);
+assert.equal(searchText([],{a:{value:'{{user}}',scan:true}},2),null);
+assert.equal(searchText([],{a:{value:'<BOT>',scan:true}},2),null);
+const sample = [{name:'港口',mes:'东门'},{name:'船夫',mes:'南山'}];
+const testText = searchText(sample,{a:{value:'北海',scan:true}},1);
+const examples = ['船夫','南山','东门','北海','/a/','{{user}}'].map(key=>({key:[key]}));
+examples.push({key:['西门'],scanDepth:3},{key:['西门'],matchScenario:true},
+    {key:['西门'],delayUntilRecursion:2},{key:['西门'],group:'g'});
+const savedEntry = examples[2];
+assert.equal(screenInitial([examples],testText,1),1);
+assert.equal(examples[2].key.length,0);
+assert.deepEqual(savedEntry.key,['东门']);
+const cloned = structuredClone(examples);
+assert.equal(screenNext({sortedEntries:cloned,state:{current:1,next:3}},true),0);
+assert.deepEqual(cloned[2],savedEntry);
 console.log('Key guard, budget and disabled-mode tests passed');
 if (!process.argv[2]) process.exit(0);
 
@@ -72,16 +86,23 @@ function section(text,a,b) {
     assert(i>=0 && j>i,a);
     return text.slice(i,j).replace(/^export /gm,'');
 }
-async function check(src, mode, max) {
+async function check(src, mode, max, min=0) {
     let macros=0, tokens=0, loops=0;
-    const entries=structuredClone(book);
-    if (mode==='normal') prepare([entries],false);
+    let entries=structuredClone(book);
+    const supportsRounds=src.includes('event_types.WORLDINFO_SCAN_DONE, args');
+    const screen=supportsRounds && ['screen','recursive'].includes(mode);
+    if (mode==='normal' || screen) prepare([entries],false);
+    if (screen && mode==='screen') {
+        const messages=chat.map(mes=>({mes,name:''})).reverse();
+        assert(screenInitial([entries],searchText(messages,{},2),2)>0);
+    }
+    entries=structuredClone(entries);
     const m={plain:0,reused:0,skipped:0};
     const ctx={ extensionPrompts:{},mainApi:'openai', getTokenizerModel:()=> 'gpt-4o' };
     globalThis[bridge] = c=>createScan(c,{...defaults,enabled:mode!=='off'},m);
     const env={
         getContext:()=>ctx, chat_metadata:{}, shouldWIAddPrompt:false, regex_placement:{},
-        eventSource:{emit:async()=>{loops++;}},event_types:{}, getSortedEntries:async()=>entries,
+        eventSource:{emit:async(_,data)=>{loops++;if(screen) screenNext(data,true);}},event_types:{}, getSortedEntries:async()=>entries,
         getRegexedString:s=>s, sortFn:(a,b)=>b.order-a.order, escapeRegex:s=>s, MAX_SCAN_DEPTH:1000,
         substituteParams:s=>{macros++;return s.replaceAll('{{char}}','小明');},
         getTokenCountAsync:async s=>{tokens++;return s.length?Buffer.byteLength(s)+6:0;},
@@ -94,7 +115,7 @@ async function check(src, mode, max) {
         section(src,'export const world_info_position','export const wi_anchor_position'),
         src.match(/export function parseRegexFromString[^]*?\n\}/)[0].slice(7),
         section(src,'export async function checkWorldInfo','function convertAgnaiMemoryBook'),
-        'world_info_recursive=true;return checkWorldInfo;',
+        'world_info_recursive=true;world_info_min_activations='+min+';return checkWorldInfo;',
     ].join('\n');
     const execute = new Function(...Object.keys(env),body)(...Object.values(env));
     const result=await execute(chat,max,false,{scenario:'海风',trigger:'normal'});
@@ -103,8 +124,8 @@ async function check(src, mode, max) {
 }
 for (const max of [65536,1024]) {
     const base=await check(source,'base',max);
-    for (const mode of ['base','normal','enhanced','off']) {
-        const data=await check(['base','normal'].includes(mode)?source:patched,mode,max);
+    for (const mode of ['base','normal','screen','recursive','enhanced','off']) {
+        const data=await check(['enhanced','off'].includes(mode)?patched:source,mode,max);
         assert.deepEqual(data.signature,base.signature);
         if(mode==='off') assert.equal(data.macros,base.macros);
         if(mode==='enhanced') assert(data.macros<base.macros && data.tokens<base.tokens);
@@ -120,3 +141,31 @@ for (const max of [65536,1024]) {
 assert.equal(book.length,650);
 assert.equal(book[500].key.length,4);
 console.log('650-entry scan equivalence passed');
+
+if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
+    // Synthetic three-hop activation, followed by a final no-match round.
+    book.length=0;
+    for (let uid=0;uid<892;uid++) {
+        book.push({world:'测试',uid,order:1000-uid,position:0,decorators:[],hash:uid,
+            key:['位置'+uid+'号','异名'+uid+'号','别名'+uid+'号'],content:'普通内容'+uid});
+    }
+    book[0].content='位置118号';
+    book[118].content='位置119号';
+    chat.splice(0,chat.length,book.slice(0,118).map(e=>e.key[0]).join(' '),'旧消息');
+    const legacy=await check(source,'normal',65536);
+    assert.equal(legacy.active,120);
+    assert.equal(legacy.loops,4);
+    for (const mode of ['screen','recursive']) {
+        const next=await check(source,mode,65536);
+        assert.deepEqual(next.signature,legacy.signature);
+        assert(next.macros<legacy.macros);
+        console.log('892 entries',mode,legacy.macros,'->',next.macros,'calls');
+    }
+    chat.push('位置880号');
+    const expanded=await check(source,'base',65536,121);
+    assert(expanded.signature[0].includes(880));
+    for (const mode of ['screen','recursive']) {
+        assert.deepEqual((await check(source,mode,65536,121)).signature,expanded.signature);
+    }
+    console.log('Depth expansion and recursion passed');
+}

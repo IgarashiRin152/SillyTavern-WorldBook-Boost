@@ -16,14 +16,14 @@ const path = require('node:path');
                 const pathname = new URL(route.request().url()).pathname;
                 if(pathname === '/') return route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><div id="extensions_settings2"></div>'});
                 if(pathname === '/scripts/world-info.js') return route.fulfill({contentType:'text/javascript',body:
-                    'export const parseRegexFromString=()=>{}, world_info_match_whole_words=false, scan_state={NONE:0}, worldBookBoostVersion='+Number(enhanced)});
+                    'export const checkWorldInfo=()=>"WORLDINFO_SCAN_DONE", world_info_depth=2, parseRegexFromString=()=>{}, world_info_match_whole_words=false, scan_state={NONE:0,RECURSION:2}, worldBookBoostVersion='+Number(enhanced)});
                 if (['index.js','engine.js','style.css'].some(f=>pathname===base+f)) return route.fulfill({path:path.join(__dirname,'..',path.basename(pathname))});
                 return route.abort();
             });
             await page.goto('http://test.invalid/');
             await page.evaluate(async ([base,helper])=>{
                 window.events={};
-                window.ctx={eventSource:{on:(k,f)=>events[k]=f}, eventTypes:new Proxy({},{get:(_,k)=>k}),extensionSettings:{},saveSettingsDebounced:()=>{}};
+                window.ctx={eventSource:{on:(k,f)=>events[k]=f}, eventTypes:new Proxy({},{get:(_,k)=>k}),extensionSettings:{},extensionPrompts:{},saveSettingsDebounced:()=>{}};
                 window.SillyTavern={getContext:()=>ctx};
                 if (!helper) await import(base+'index.js');
                 else {
@@ -36,6 +36,25 @@ const path = require('node:path');
                 }
             },[base,helper]);
             await page.addStyleTag({url:'http://test.invalid'+base+'style.css'});
+            const counts=await page.evaluate(()=>{
+                events.GENERATION_STARTED('normal',{},false);
+                window.worldBookBoostCaptureChat?.([{name:'小明',mes:'北海'}]);
+                const characterLore=[{key:['高山','西山'],world:'书',uid:1},{key:['蔷薇'],world:'书',uid:2}];
+                events.WORLDINFO_ENTRIES_LOADED({characterLore});
+                const sortedEntries=structuredClone(characterLore);
+                const count=()=>sortedEntries.filter(e=>!e.key.length).length;
+                const first=count();
+                const state={loopCount:1,current:1,next:2};
+                const data={state,sortedEntries,activated:{text:'高山',entries:new Map()},new:{successful:[{content:'高山'}]}};
+                events.WORLDINFO_SCAN_DONE(data);
+                const second=count();
+                Object.assign(state,{loopCount:2,current:2,next:0});
+                events.WORLDINFO_SCAN_DONE(data);
+                events.GENERATE_AFTER_DATA({},false);
+                return [first,second,count()];
+            });
+            assert.deepEqual(counts,[mode==='normal'?2:0,enhanced?0:1,0]);
+            assert.match(await page.innerText('output'),/第 2 轮/);
             await page.selectOption('select','2');
             const simulate=()=>page.evaluate(()=>{
                 events.GENERATION_STARTED('normal',{},false);

@@ -1,12 +1,13 @@
 {
   "display_name": "世界书加速器 · WorldBook Boost",
-  "loading_order": 120,
+  "loading_order": 10000,
+  "generate_interceptor": "worldBookBoostCaptureChat",
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "WorldBook Boost",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "auto_update": false,
-  "homePage": "https://github.com/Htt1090331/SillyTavern-WorldBook-Boost"
+  "homePage": "https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost"
 }
