@@ -2,15 +2,45 @@
 
 SillyTavern 的中文扩展，适合世界书条目较多、点击发送后提示词组装时间过长的聊天。默认保留酒馆的扫描轮数和预算，不改写世界书原文。
 
+[仓库主页](https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost) · [酒馆助手脚本 JSON](https://raw.githubusercontent.com/IgarashiRin152/SillyTavern-WorldBook-Boost/main/世界书加速器-酒馆助手.json) · [手动安装 ZIP](https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost/archive/refs/heads/main.zip)
+
 ## 直接安装（推荐）
 
-在 SillyTavern 的「扩展」→「安装扩展」中粘贴下面的地址，然后按提示安装并刷新页面。
+在 SillyTavern 的「扩展」→「安装扩展」中粘贴下面的 Git 地址，安装后刷新页面。
 
 ```text
-https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost
+https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost.git
 ```
 
-打开扩展设置里的「世界书加速器」，正常发送一条消息后即可查看组装耗时、世界书扫描耗时、激活数和分词请求统计。如果启用过同名助手脚本或手动安装的旧版，请先停用它。
+打开扩展设置里的「世界书加速器」，正常发送一条消息后即可查看组装耗时、世界书扫描耗时、激活数和分词请求统计。普通扩展、增强版和酒馆助手脚本只选一种，避免重复运行。
+
+### 从 Htt1090331 旧地址迁移
+
+仓库已迁至 `IgarashiRin152/SillyTavern-WorldBook-Boost`，扩展目录名不变。只迁移仓库地址时无需重新导入角色卡、世界书或聊天记录。
+
+- **用安装地址装的扩展**　先在「管理扩展」里更新 WorldBook Boost，刷新后检查仓库地址。已经指向 `IgarashiRin152` 就完成了。如果仍显示旧地址或更新失败，有服务器权限的用户可按下方步骤修改。托管酒馆请把新 Git 地址交给管理员。
+- **酒馆助手脚本**　导入的 JSON 不会跟随仓库地址自动更新。先停用旧脚本，再按下方「手机上已装酒馆助手」的步骤导入新文件。只启用一份。
+- **手动解压安装**　先备份旧扩展目录，再用新 ZIP 中的同名扩展替换。保留原安装位置，确保目录下直接能看到 `manifest.json`。使用增强版时先按下方说明还原核心文件，保留备份目录。
+
+<details>
+<summary>管理员手动修改 Git 远程地址</summary>
+
+进入该扩展自己的 `SillyTavern-WorldBook-Boost` 目录，先查看当前地址。以下命令只使用当前目录的 `.git`，避免误改酒馆主仓库。
+
+```sh
+git --git-dir=./.git remote get-url origin
+```
+
+仅当输出指向 `Htt1090331/SillyTavern-WorldBook-Boost` 时执行下面两行。若命令报错或指向其他项目，请先核实安装方式和目录。
+
+```sh
+git --git-dir=./.git remote set-url origin https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost.git
+git --git-dir=./.git remote get-url origin
+```
+
+确认显示新地址后，回到酒馆更新扩展并刷新页面。修改远程地址本身不会覆盖本地文件。
+
+</details>
 
 ### 从 1.0.0 更新
 
@@ -27,7 +57,7 @@ https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost
 
 ## 手机上已装酒馆助手
 
-1. [下载酒馆助手脚本 JSON](https://github.com/IgarashiRin152/SillyTavern-WorldBook-Boost/raw/HEAD/世界书加速器-酒馆助手.json)。
+1. [下载酒馆助手脚本 JSON](https://raw.githubusercontent.com/IgarashiRin152/SillyTavern-WorldBook-Boost/main/世界书加速器-酒馆助手.json)。如果浏览器直接显示脚本文本，请长按链接下载，保留 `.json` 后缀。
 2. 在酒馆助手的「脚本库」中导入 JSON。想只给一张卡用，选角色脚本库。全局脚本库对所有聊天生效。打开脚本库和该脚本的开关。
 3. 在酒馆的扩展设置里展开「世界书加速器」。若面板没有出现，刷新一次并检查酒馆助手是否启用了脚本功能。脚本需能访问同源的酒馆页面。
 4. 停用或删除该脚本即可卸载。脚本只有本地代码，无外部依赖。脚本设置保存在酒馆扩展设置中，多个角色共用。角色脚本可能随卡导出。
