@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { cleanKeys, splitEntry, scanBooks, convertBook } from '../splitter.js';
+import { savingDefaults, savingOptions, optimizeLore } from '../savings.js';
+
+const text='【核心】不可改变的约定。\r\n【人物：沈梨｜阿梨】\r\n别名：梨花、银镜\r\n她修复旧信。\r\n## 地点：北港（旧码头）\r\n联络点在茶铺。\r\n事件：冬夜来信\r\n关键词：蓝色信封、#旧约\r\n';
+const entry=(content,extra={})=>({uid:7,position:0,role:0,key:[],comment:'故事档案',constant:true,content,order:100, ...extra});
+const base=entry(text);
+const settings={...savingDefaults,savings:'on',autoSplit:true,enabled:true};
+const options=savingOptions(settings);
+assert.equal(savingOptions({...settings,autoSplit:undefined}).autoSplit,false);
+const check=splitEntry(base);
+assert.equal(check.map(p=>p.body).join(''),text);
+assert.deepEqual(check.map(p=>p.keys),[[],['沈梨','阿梨','梨花','银镜'],['北港','旧码头'],['冬夜来信','蓝色信封','#旧约']]);
+assert.deepEqual(cleanKeys(['阿梨',' 他 ','阿梨','{{user}}','/.*?/','<x>',' ','别的名字']),['阿梨','别的名字']);
+const record=entry('【北港】北港又称旧码头。\n【花市】开市。');
+const empty=entry('普通的一行文字。');
+const original=structuredClone(base);
+const same=structuredClone(record);
+const run=(items,chat,extra={})=>scanBooks([items],chat,{...options,...extra});
+for (const e of [empty, ...[{comment:'[保留]'},{comment:'[固定] 注意'}, {disable:true}, {ignoreBudget:true}, {sticky:2},
+    {group:'随机'}, {vectorized:true}, {automationId:'abc'}, {position:4}, {role:1}, {key:['/ab/i']},
+    {content:text+'<%= name %>'}, {characterFilterNames:['Me']}, {keysecondary:['冬天']}, {triggers:['normal']}, {characterFilter:{names:['Me']}}, {matchScenario:true},
+    {useProbability:true,probability:20}, {content:text+'{{user}}'}, {content:'@@activate\n'+text}].map(x=>({...base,...x}))]) {
+    assert.equal(splitEntry(e),null);
+}
+const keep=[base];
+const past=[{mes:'北港'}, {mes:'梨花'}, {mes:'你好'}, {mes:'在吗？'}];
+assert.equal(run(keep,past,{savings:'preview'}).hits,1);
+assert.equal(run(keep,past,{savings:'off'}),null);
+assert.equal(run(keep,past,{autoSplit:false}),null);
+assert.deepEqual(keep,[base]);
+assert.equal(run(keep,[]),null);
+assert.equal(run(keep,[{mes:'梨花',is_system:true}]),null);
+assert.deepEqual(keep,[base]);
+assert.equal(run(keep,past).skipped,2);
+assert.equal(keep.length,2);
+assert(keep[0].constant && !keep[1].constant);
+assert(keep[1].key.includes('银镜'));
+assert(!keep[1].content.includes('北港'));
+assert.deepEqual(base,original);
+const miss=[record];
+assert.equal(run(miss,[{mes:'闲聊'}]).hits,0);
+assert.equal(miss.length,0);
+assert.deepEqual(record,same);
+const multi=[base];
+assert.equal(run(multi,[{mes:'银镜去旧码头找#旧约'}]).hits,3);
+assert.equal(new Set(multi.map(e=>e.uid)).size,4);
+const ob=new Map(multi.map(e=>['示例.'+e.uid,{...e,world:'示例'}]));
+optimizeLore(ob,options,[{mes:'银镜去旧码头找#旧约'}]);
+assert.equal(ob.size,4);
+const named=splitEntry(entry('姓名：苏叶\n昵称：叶子\n地点：风港\n别称：听风渡'));
+assert.deepEqual(named.map(p=>p.keys),[['苏叶','叶子'],['风港','听风渡']]);
+assert.deepEqual(splitEntry(entry('沈梨，又名阿梨，是信使。\n北港位于城西。')).map(p=>p.keys),[['沈梨','阿梨'],['北港']]);
+assert(splitEntry(entry('第一章 回到北港\n到达。\n第二章 花市\n发现。'))[0].keys.includes('北港'));
+assert.deepEqual(splitEntry(entry('别名：阿梨。',{constant:false,key:['沈梨']}))[0].keys,['沈梨','阿梨']);
+assert.deepEqual(splitEntry(entry('沈梨（阿梨）：修复旧信。\n性格：沉稳\n北港：灯塔所在。又称旧码头。')).map(p=>p.keys),[['沈梨','阿梨'],['北港','旧码头']]);
+assert.deepEqual(splitEntry(entry('职业：信使。',{comment:'人物：苏叶'}))[0].keys,['苏叶']);
+assert.deepEqual(splitEntry(entry('【人物】苏叶\n【昵称】叶子\n【性格】沉稳。\n【地点】风港\n【别称】听风渡')).map(p=>p.keys),[['苏叶','叶子'],['风港','听风渡']]);
+assert.equal(splitEntry(entry('性别：女\n职业：信使。\n性格：开朗。')),null);
+assert.deepEqual(splitEntry(entry('姓名：沈梨，别名：阿梨，昵称：小梨。'))[0].keys,['沈梨','阿梨','小梨']);
+assert.deepEqual(splitEntry(entry('## 艾丽丝（Alice）\nAliases: Ali, Liz.'))[0].keys,['艾丽丝','Alice','Ali','Liz']);
+const sparse=convertBook({entries:{0:entry('保留。',{uid:0}),999999:entry(text,{uid:999999})}});
+assert.equal(Object.keys(sparse.book.entries).length,5);
+assert.equal(sparse.book.entries[0].content,'保留。');
+const native={metadata:'keep',entries:{7:base,8:entry('保持原状',{uid:8})},originalData:{entries:[]}};
+const initial=structuredClone(native);
+const converted=convertBook(native,4);
+assert.equal(converted.changed,1);
+assert.equal(converted.editable.length,3);
+assert.equal(converted.book.entries[8].content,'保持原状');
+assert.equal(converted.book.metadata,'keep');
+assert(!converted.book.originalData);
+assert.deepEqual(native,initial);
+assert(converted.editable.every(e=>!e.constant && e.scanDepth===4 && e.excludeRecursion && e.preventRecursion));
+assert.equal(convertBook(JSON.parse(JSON.stringify(converted.book))).changed,0);
+for (const bad of [null,{type:'script',content:text},{entries:[]},{entries:{12:base}},{entries:{7:{uid:7}}}]) {
+    assert.throws(()=>convertBook(bad));
+}
+const long=Array.from({length:2200},(_,i)=>'【地点：北港'+i+'号】\n又名：旧码头'+i+'号。\n'+('这里有等待归来的旅人。'.repeat(16))+'\n').join('');
+assert(long.length>400000);
+const list=[entry(long)];
+const report=run(list,[{mes:'旧码头173号有人吗？'}]);
+assert.equal(report.parts,2200);
+assert.equal(report.hits,1);
+assert.equal(report.skipped,2199);
+assert.equal(list.length,1);
+assert.match(list[0].content,/北港173号/);
+assert(report.before>400000 && report.kept<300);
+const prose=['长颈鹿正在树荫下乘凉。','图书馆正在接待新的学生。','桂花糕铺散发出香味。'].map(s=>s.repeat(160)).join('');
+const chunks=splitEntry(entry(prose));
+assert(chunks.length>3 && chunks.every(p=>p.keys.length));
+assert.equal(chunks.map(p=>p.body).join(''),prose);
+assert(chunks.some(p=>p.keys.includes('图书馆')));
+console.log('Auto split, aliases, misses, preview, export, guards and large book passed',report);

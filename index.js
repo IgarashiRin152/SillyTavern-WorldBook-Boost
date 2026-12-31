@@ -1,3 +1,5 @@
+import { scanBooks } from './splitter.js';
+import { mountBookEditor } from './book-editor.js';
 import * as wi from '../../../world-info.js';
 import { bridge, defaults, createScan, prepare, screenInitial, screenNext, searchText } from './engine.js';
 import { savingDefaults, savingOptions, optimizeLore, protectedSources, measurePrompt, estimateBill } from './savings.js';
@@ -11,7 +13,7 @@ const enhanced = wi.worldBookBoostVersion === 1;
 const settings = extensionSettings.worldBookBoost = { ...defaults, ...savingDefaults, ...extensionSettings.worldBookBoost };
 const now = () => host.performance.now();
 const totals = () => ({ plain: 0, reused: 0, skipped: 0 });
-let current, last, previous, panel;
+let current, last, previous, panel, clearBook;
 const recent = new WeakMap();
 const standalone = host === globalThis;
 const hasRounds = !!events.WORLDINFO_SCAN_DONE;
@@ -59,9 +61,15 @@ on('GENERATION_STARTED', (type, _opts, dry) => {
 on('WORLDINFO_ENTRIES_LOADED', data => {
     const lists = [data.globalLore, data.characterLore, data.chatLore, data.personaLore];
     if (current) {
-        if (current.economy) current.protectedIds = protectedSources(lists);
+        // Filter transient entries before the native scan can reject an
+        // oversized parent. Never replace an array on its containing object.
         current.scanStart = now();
         current.firstStart ??= current.scanStart;
+        if (current.economy?.autoSplit && settings.autoSplit && settings.enabled &&
+            settings.savings === current.economy.savings) {
+            current.split = scanBooks(lists, current.chat ?? getContext().chat, current.economy);
+        }
+        if (current.economy) current.protectedIds = protectedSources(lists);
         current.beforeCount = 0;
         current.pending = 0;
         current.total = lists.reduce((n, list) => n + (list?.length || 0), 0);
@@ -159,7 +167,7 @@ function finish(complete, data) {
 on('GENERATE_AFTER_DATA', (data, dry) => { if (!dry) finish(true, data); });
 on('GENERATION_STOPPED', () => finish(false));
 on('GENERATION_ENDED', () => finish(false));
-on('CHAT_CHANGED', () => { current = last = previous = null; render(); });
+on('CHAT_CHANGED', () => { clearBook?.(); current = last = previous = null; render(); });
 
 const duration = t => t == null ? '—' : t < 1000 ? Math.round(t) + ' ms' : (t / 1000).toFixed(2) + ' 秒';
 const label = run => run.enabled ? '开启' : '关闭';
@@ -177,6 +185,17 @@ function renderSavings(run) {
         : mode === 'off' ? '默认关闭。建议先预览一次，设置对所有角色生效。'
         : mode === 'preview' ? '只计算方案，不删减或移动本轮条目。发送消息仍会计费。'
         : '所有角色生效。可能略过部分设定，关闭后下一轮恢复。';
+    const info = root.querySelector('.wbb-split-status');
+    info.hidden = !enabled || !settings.autoSplit;
+    const split = run?.split;
+    info.textContent = split && split.books ?
+        (mode === 'preview' ? '预览' : '初筛') + ' · 拆开 ' + split.books + ' 条，命中 ' + split.hits +
+        ' / ' + split.parts + ' 块，另留 ' + split.core + ' 块核心。' +
+        '拆书范围约 ' + split.before.toLocaleString('zh-CN') + ' → ' + split.kept.toLocaleString('zh-CN') +
+        ' Token。' + (split.examples.length ? '命中词有 ' + split.examples.join('、') + '。' : '') +
+        '最终插入受酒馆条件与预算限制。下方只统计原生扫描后的条目。' :
+        split ? '未发现可拆条目。普通世界书按原规则扫描。' :
+        run?.savingsReport ? '未取得可用的近期消息，保留原书。' : '自动提取关键词与别名，按近期消息匹配。无命中的普通分块不发送。';
     if (!enabled) {
         root.querySelector('.wbb-report').textContent = '';
         return;
@@ -195,7 +214,8 @@ function renderSavings(run) {
         return;
     }
     const rows = [
-        (report.mode === 'preview' ? '上次预览' : '本轮方案') + ' · 世界书约省 ' + ratio + '%',
+        (report.mode === 'preview' ? '上次预览' : '本轮方案') +
+            (split?.books ? ' · 扫描后再省约 ' : ' · 世界书约省 ') + ratio + '%',
         '略过 ' + report.blocks + ' 块 · 重复 ' + report.duplicates + ' 条 · 超预算 ' + report.trimmed + ' 条',
         '保护 ' + report.protected + ' 条 · 后移 ' + report.moved + ' 条',
     ];
@@ -281,6 +301,9 @@ function mount() {
           </div>
           <small class="wbb-hint"></small>
           <div class="wbb-tools" hidden>
+            <label class="checkbox_label"><input type="checkbox" data-key="autoSplit">自动拆书 · 只加载命中分块</label>
+            <small>会筛选常驻条目。重要内容请在备注标 [保留]。无标题长文的自动选词可能漏掉设定。</small>
+            <small class="wbb-split-status" hidden></small>
             <div class="wbb-meters" aria-live="polite">
               <div><small>世界书原量</small><strong data-stat="before">—</strong></div>
               <div><small>预计保留</small><strong data-stat="after">—</strong></div>
@@ -298,7 +321,7 @@ function mount() {
               <label class="checkbox_label"><input type="checkbox" data-key="sliceBooks">智能分块</label>
               <label class="checkbox_label"><input type="checkbox" data-key="deduplicate">去除同位置的重复条目</label>
               <label class="checkbox_label"><input type="checkbox" data-key="moveLore">缓存优化 · 动态条目后移</label>
-              <small>后移至聊天深度 1，可能改变权重。需要固定的条目在备注加 [保留]。常驻条目只有备注加 [分块] 才会按标题筛选。</small>
+              <small>后移至聊天深度 1，可能改变权重。需要固定的条目在备注加 [保留]。自动拆书也会筛选常驻长文，未开启时仅对带 [分块] 的常驻条目做标题筛选。</small>
             </details>
             <details>
               <summary>费用试算</summary>
@@ -310,6 +333,34 @@ function mount() {
             </details>
             <small>数字均为估算。前缀相同不代表上游命中缓存，实际用量以服务商账单为准。</small>
           </div>
+          <details class="wbb-editor">
+            <summary>拆书工具 · 预览、改词与导出</summary>
+            <small>选酒馆导出的世界书 JSON。仅在本机处理，不改原书。无需发送消息，切换聊天会清空预览。</small>
+            <input hidden type="file" data-book="file" accept=".json,application/json">
+            <button type="button" data-book="open">选择世界书 JSON</button>
+            <div data-book="review" hidden>
+              <small data-book="summary"></small>
+              <label>本地试匹配 · 只检查关键词分块
+                <input type="text" class="text_pole" data-book="query" autocomplete="off" maxlength="2000" placeholder="试试输入一句话，如「去旧码头找阿梨」">
+              </label>
+              <button type="button" data-book="test">试匹配 / 跳到下一处命中</button>
+              <small data-book="hits" role="status"></small>
+              <div class="wbb-nav">
+                <button type="button" data-book="back">上一条</button>
+                <span data-book="page"></span>
+                <button type="button" data-book="next">下一条</button>
+              </div>
+              <div tabindex="0" data-book="body"></div>
+              <label>关键词与别名 · 用顿号分隔
+                <textarea rows="2" class="text_pole" data-book="keys"></textarea>
+              </label>
+              <div class="wbb-actions">
+                <button type="button" data-book="clear">清空</button>
+                <button type="button" data-book="download">导出世界书副本</button>
+              </div>
+            </div>
+            <small data-book="status" role="status"></small>
+          </details>
         </section>
         <label class="checkbox_label"><input type="checkbox" data-key="plain"><span class="wbb-plain"></span></label>
         <label class="checkbox_label wbb-screen"><input type="checkbox" data-key="screen">预筛普通关键词，减少重复扫描</label>
@@ -327,7 +378,7 @@ function mount() {
       </div>
     </div>`;
     panel.querySelector('.wbb-mode').textContent = enhanced ? '增强版' : '普通版';
-    panel.querySelector('.wbb-mode').textContent += ' 1.2.0';
+    panel.querySelector('.wbb-mode').textContent += ' 1.3.0';
     if (enhanced || !hasRounds) panel.querySelector('.wbb-screen').remove();
     panel.querySelector('.wbb-plain').textContent = enhanced ? '跳过普通关键词的宏处理' : '合并纯中文、数字主关键词';
     if (!enhanced) panel.querySelector('.wbb-budget').remove();
@@ -360,7 +411,7 @@ function mount() {
         else if (key === 'charge') settings.charge = field.value;
         else if ((key === 'unitPrice' || key === 'flatPrice') && !field.value) settings[key] = '';
         else if (field.value && field.checkValidity()) settings[key] = Number(field.value);
-        if (!settings.enabled) {
+        if (!settings.enabled || key === 'autoSplit' || key === 'recentDepth') {
             if (current) current.economy = null;
             last = previous = null;
         }
@@ -368,6 +419,7 @@ function mount() {
         render();
         getContext().saveSettingsDebounced();
     }));
+    clearBook = mountBookEditor(panel.querySelector('.wbb-editor'), host, () => savingOptions(settings).recentDepth);
     parent.append(panel);
     sync();
     render();

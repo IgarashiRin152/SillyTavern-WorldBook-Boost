@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = 'SillyTavern-WorldBook-Boost';
-const files = ['manifest.json', 'style.css', 'index.js', 'engine.js', 'savings.js'];
+const files = ['manifest.json', 'style.css', 'index.js', 'engine.js', 'savings.js', 'splitter.js', 'book-editor.js'];
 const digest = data => createHash('sha256').update(data).digest('hex');
 const read = file => fs.readFileSync(file, 'utf8');
 function ensure(ok, message) { if (!ok) throw new Error(message); }

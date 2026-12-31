@@ -1,7 +1,7 @@
 // Operate on the final activation map only. No network, tokenizer or persistent
 // chat storage. The helper build inlines this module in its own closure.
 export const savingDefaults = {
-    savings: 'off', sliceBooks: true, moveLore: true, deduplicate: true,
+    savings: 'off', autoSplit: false, sliceBooks: true, moveLore: true, deduplicate: true,
     recentDepth: 3, softLimit: 2000, charge: 'tokens', unitPrice: '', flatPrice: '',
 };
 
@@ -10,6 +10,7 @@ export function savingOptions(s) {
         Number.isSafeInteger(x) && x >= min && x <= max ? x : fallback;
     return {
         savings: s.enabled && ['preview', 'on'].includes(s.savings) ? s.savings : 'off',
+        autoSplit: s.autoSplit === true,
         sliceBooks: s.sliceBooks !== false,
         moveLore: s.moveLore !== false,
         deduplicate: s.deduplicate !== false,
@@ -30,8 +31,8 @@ export function estimate(text) {
 
 const pinned = /\[保留\]|【保留】|\[固定\]|【固定】/u;
 const chunkTag = /\[分块\]|【分块】/u;
-const coreLabel = /^(?:常驻|固定|保留|核心|重要|背景|规则|约束|全局|人设|角色设定|基础设定|世界观|设定|总则|禁忌|安全|注意|前提|通用)/u;
-const macroText = /\{\{|<\/?[A-Za-z!]|^`{3}|^~~~|^@@/imu;
+export const coreLabel = /^(?:常驻|固定|保留|核心|重要|背景|规则|约束|全局|人设|角色设定|基础设定|世界观|设定|总则|禁忌|安全|注意|前提|通用)/u;
+const macroText = /\{\{|<%|<\/?[A-Za-z!]|^`{3}|^~~~|^@@/imu;
 const entryId = e => String(e.world) + '.' + e.uid;
 
 // Capture protection flags before the host expands macros. Only IDs survive.
@@ -46,7 +47,7 @@ export function protectedSources(lists) {
     return ids;
 }
 
-function guarded(e, protectedIds) {
+export function guarded(e, protectedIds) {
     return ![0, 1].includes(e.position) || (e.role ?? 0) !== 0 || e.ignoreBudget ||
         e.group || e.sticky || e.cooldown || e.delay || e.delayUntilRecursion ||
         e.automationId || e.vectorized || e.decorators?.length || e.triggers?.length ||
@@ -54,7 +55,7 @@ function guarded(e, protectedIds) {
         /^\s*[\[{]/u.test(e.content) || !e.content.trim();
 }
 
-function recentMessages(chat, depth) {
+export function recentMessages(chat, depth) {
     if (!Array.isArray(chat) || !chat.length) return null;
     const messages = [];
     for (let i = chat.length - 1; i >= 0 && messages.length < depth; i--) {
@@ -131,7 +132,7 @@ export function planSavings(entries, options, chat, protectedIds = new Set()) {
         const lock = guarded(e, protectedIds) || coreLabel.test(String(e.comment || '').trim());
         let content = e.content;
         let removed = 0;
-        if (messages && !lock && options.sliceBooks && (!e.constant || marked)) {
+        if (messages && !lock && options.sliceBooks && !e.comment?.startsWith?.('[已拆]') && (!e.constant || marked)) {
             const selected = selectSections(content, messages, marked);
             if (selected) {
                 content = selected.content;

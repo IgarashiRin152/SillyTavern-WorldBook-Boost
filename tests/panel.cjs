@@ -17,7 +17,7 @@ const path = require('node:path');
                 if(pathname === '/') return route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><div id="extensions_settings2"></div>'});
                 if(pathname === '/scripts/world-info.js') return route.fulfill({contentType:'text/javascript',body:
                     'export const checkWorldInfo=()=>"WORLDINFO_SCAN_DONE", world_info_depth=2, parseRegexFromString=()=>{}, world_info_match_whole_words=false, scan_state={NONE:0,RECURSION:2}, worldBookBoostVersion='+Number(enhanced)});
-                if (['index.js','engine.js','savings.js','style.css'].some(f=>pathname===base+f)) return route.fulfill({path:path.join(__dirname,'..',path.basename(pathname))});
+                if (['index.js','engine.js','savings.js','splitter.js','book-editor.js','style.css'].some(f=>pathname===base+f)) return route.fulfill({path:path.join(__dirname,'..',path.basename(pathname))});
                 return route.abort();
             });
             await page.goto('http://test.invalid/');
@@ -133,6 +133,84 @@ const path = require('node:path');
             assert.doesNotMatch(await page.innerText('.wbb-report'),/100%/);
             await page.click('[data-savings=off]');
             assert.deepEqual(await simulateSavings(),[3,true,0]);
+            const testFilter=mes=>page.evaluate(mes=>{
+                const original={uid:9,position:0,role:0,world:'示例',key:[],order:100,constant:true,
+                    content:'【核心】不变的规则。\n【沈梨】又名小梨。\n【北港】别称旧码头。'};
+                const list=[original];
+                ctx.chat=[{mes}];
+                events.GENERATION_STARTED('normal',{},false);
+                window.worldBookBoostCaptureChat?.(ctx.chat);
+                events.WORLDINFO_ENTRIES_LOADED({globalLore:list});
+                const entries=new Map(list.map(e=>['示例.'+e.uid,e]));
+                events.WORLDINFO_SCAN_DONE({state:{loopCount:1,next:0,current:1},sortedEntries:list,activated:{entries}});
+                events.GENERATE_AFTER_DATA({},false);
+                if(!original.content.includes('北港'))throw new Error('changed source');
+                if(JSON.stringify(ctx.extensionSettings).includes('小梨'))throw new Error('settings contain alias');
+                return [...entries.values()].map(e=>e.content).join('');
+            },mes);
+            await page.click('[data-savings=preview]');
+            await page.click('[data-key=autoSplit]');
+            assert.match(await testFilter('小梨'),/北港/);
+            assert.match(await page.innerText('.wbb-split-status'),/命中 1 \/ 2/);
+            await page.click('[data-savings=on]');
+            const found=await testFilter('小梨');
+            assert.match(found,/沈梨/);
+            assert.doesNotMatch(found,/北港/);
+            assert.equal((await testFilter('再见。')).trim(),'【核心】不变的规则。');
+            await page.click('[data-key=autoSplit]');
+            assert.match(await testFilter('再见。'),/北港/);
+            await page.click('[data-savings=off]');
+            await page.click('.wbb-editor summary');
+            const upload=obj=>page.locator('[data-book=file]').setInputFiles({
+                name:'demo.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(obj)),
+            });
+            await upload({type:'script',content:'reject'});
+            await page.getByText(/请选择酒馆世界书/).waitFor();
+            const imported={entries:{0:{uid:0,key:[],constant:true,position:0,
+                content:'【沈梨】别名：小梨、银镜。\n【北港】别称旧码头。'}}};
+            await upload(imported);
+            await page.waitForSelector('[data-book=keys]');
+            assert.equal(await page.inputValue('[data-book=keys]'),'沈梨、小梨、银镜');
+            await page.fill('[data-book=keys]','沈梨、小梨、银镜、梨子');
+            await page.click('[data-book=next]');
+            assert.equal(await page.inputValue('[data-book=keys]'),'北港、旧码头');
+            await page.fill('[data-book=keys]','');
+            await page.click('[data-book=back]');
+            assert.match(await page.innerText('[data-book=status]'),/不重复/);
+            await page.fill('[data-book=keys]','北港、旧码头');
+            await page.click('[data-book=back]');
+            assert.match(await page.inputValue('[data-book=keys]'),/梨子/);
+            const trial = async sentence => {
+                await page.fill('[data-book=query]',sentence);
+                await page.click('[data-book=test]');
+                return page.innerText('[data-book=hits]');
+            };
+            assert.match(await trial('你好。'),/没有命中/);
+            assert.match(await trial('我要去旧码头。'),/命中 1 块.*旧码头/);
+            assert.match(await page.innerText('[data-book=body]'),/北港/);
+            assert.match(await trial('去旧码头找梨子。'),/命中 2 块.*梨子/);
+            await page.click('[data-book=test]');
+            assert.match(await page.innerText('[data-book=hits]'),/第 2 处.*旧码头/);
+            await page.click('[data-book=test]');
+            assert.match(await page.innerText('[data-book=hits]'),/第 1 处.*梨子/);
+            for (const width of [320,375,768]) {
+                await page.setViewportSize({width,height:840});
+                assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+            }
+            if(process.env.WBB_SHOTS) {
+                await page.setViewportSize({width:375,height:900});
+                await page.locator('.wbb-editor').screenshot({path:path.join(process.env.WBB_SHOTS,mode+'-editor.png')});
+            }
+            const [download]=await Promise.all([page.waitForEvent('download'),page.click('[data-book=download]')]);
+            assert.equal(download.suggestedFilename(),'demo-按词触发.json');
+            const result=JSON.parse(require('node:fs').readFileSync(await download.path(),'utf8'));
+            assert.deepEqual(result.entries[0].key,['沈梨','小梨','银镜','梨子']);
+            assert.equal(result.entries[0].constant,false);
+            assert.equal(result.entries[0].content+result.entries[1].content,imported.entries[0].content);
+            await page.evaluate(()=>events.CHAT_CHANGED());
+            assert.equal(await page.locator('[data-book=review]').isVisible(),false);
+            assert.equal(await page.inputValue('[data-book=keys]'),'');
+            assert.equal(await page.inputValue('[data-book=query]'),'');
             if (helper) assert.deepEqual(await page.evaluate(()=>{
                 document.querySelector('iframe').contentWindow.dispatchEvent(new Event('pagehide'));
                 return [Object.keys(events).length,document.querySelectorAll('#worldbook-boost').length];

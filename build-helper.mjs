@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 const load = name => fs.readFileSync(new URL('./'+name, import.meta.url),'utf8');
 const engine = load('engine.js').split('// In enhanced mode')[0].replace(/^export /gm,'');
-const saver = load('savings.js').replace(/^export /gm,'');
+const saver = ['savings.js','splitter.js','book-editor.js'].map(name =>
+    load(name).replace(/^import .*$/gm,'').replace(/^export /gm,'')).join('\n');
 const ui = load('index.js')
     .replace(/^import .*$/gm,'')
     .replace('const host = globalThis;', '')
@@ -31,7 +32,7 @@ const content = [
 new Function(content);
 const script = {
     type:'script', id:'a9779c83-cb48-47aa-8718-7c963fc316f1', name:'世界书加速器 · 手机助手版',
-    enabled:false, content, info:'v1.2.0 · 在扩展设置中打开世界书加速器。省钱模式默认关闭，可预览分块、去重、预算与输入费用。不要与独立扩展重复安装。',
+    enabled:false, content, info:'v1.3.0 · 扩展设置 → 世界书加速器 → 仅预览 → 自动拆书。可按关键词和别名选择分块，也可本地拆书、改词并导出副本。不要与独立扩展重复安装。',
     button:{enabled:false,buttons:[]}, data:{}, export_with:{data:false,button:false},
 };
 fs.writeFileSync(new URL('./世界书加速器-酒馆助手.json',import.meta.url),JSON.stringify(script,null,2));

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { optimizeLore, savingDefaults, protectedSources } from '../savings.js';
+import { scanBooks, convertBook } from '../splitter.js';
 import { run } from '../setup.mjs';
 import { prepare, createScan, defaults, bridge, searchText, screenInitial, screenNext } from '../engine.js';
 
@@ -52,7 +53,9 @@ fs.writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'sillytave
 fs.writeFileSync(file,source);
 run('install',root);
 assert.equal(fs.readFileSync(file,'utf8'),source);
-assert(fs.existsSync(path.join(dir,'extensions','third-party','SillyTavern-WorldBook-Boost','savings.js')));
+for (const name of ['savings.js','splitter.js','book-editor.js']) {
+    assert(fs.existsSync(path.join(dir,'extensions','third-party','SillyTavern-WorldBook-Boost',name)));
+}
 let patched = null;
 if (/^1\.1[3-9]\./.test(version)) {
     run('enhance',root);
@@ -100,6 +103,8 @@ async function check(src, mode, max, min=0, economy='off') {
     const protectedIds = protectedSources([book]);
     let macros=0, tokens=0, loops=0;
     let entries=structuredClone(book);
+    if (mode==='split') scanBooks([entries],chat.map(mes=>({mes})).reverse(),
+        {...savingDefaults,autoSplit:true,savings:economy});
     const supportsRounds=src.includes('event_types.WORLDINFO_SCAN_DONE, args');
     const screen=supportsRounds && ['screen','recursive'].includes(mode);
     if (mode==='normal' || screen) prepare([entries],false);
@@ -232,4 +237,51 @@ if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
         assert.deepEqual(book,unchanged);
         console.log('Final scan, recursion, preview and depth checks passed',savings.before,savings.after);
     }
+}
+
+if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
+    const large='【核心】必须保留核心。\n'+Array.from({length:600},(_,i)=>
+        '【地点：城市'+i+'号】别名：码头'+i+'号。'+'市集。'.repeat(80)+'\n').join('');
+    book.splice(0,book.length,{uid:6,world:'测试',key:[],constant:true,content:large,hash:6,
+        decorators:[],position:0,role:0,order:100});
+    for (const src of [source,patched].filter(Boolean)) {
+        chat.splice(0,chat.length,'带我去码头234号。');
+        const result=(await check(src,'split',32768,0,'on')).result;
+        assert(result.worldInfoBefore.includes('必须保留核心'));
+        assert(result.WIDepthEntries[0].entries[0].includes('城市234号'));
+        assert.equal(result.allActivatedEntries.size,2);
+        chat.splice(0,chat.length,'打个招呼。');
+        const miss=(await check(src,'split',32768,0,'on')).result;
+        assert(miss.worldInfoBefore.includes('必须保留核心'));
+        assert.equal(miss.allActivatedEntries.size,1);
+        assert.equal(miss.WIDepthEntries.length,0);
+        assert.equal(book[0].content,large);
+    }
+    console.log('Pre-budget virtual entries and alias triggers passed');
+}
+
+if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
+    const demo=JSON.parse(fs.readFileSync(new URL('../examples/自动拆书示例.json',import.meta.url),'utf8'));
+    const saved=JSON.parse(JSON.stringify(convertBook(demo).book));
+    assert.equal(Object.keys(saved.entries).length,5);
+    for (const [mes,count] of [['去旧码头找阿梨',3],['今天下雨了',1],['看看蓝色信封',2]]) {
+        chat.splice(0,chat.length,mes);
+        const outputs=[];
+        for (const [data,mode] of [[demo,'split'],[saved,'normal']]) {
+            const entries=Object.values(data.entries).map(e=>({...e,world:'示例',hash:e.uid+1,decorators:[]}));
+            book.splice(0,book.length,...entries);
+            const result=(await check(source,mode,32768,0,'on')).result;
+            assert.equal(result.allActivatedEntries.size,count);
+            const bodies=Array.from(result.allActivatedEntries,e=>e.content).sort();
+            assert(bodies.some(text=>text.includes('送信人')));
+            if (count===3) {
+                assert(bodies.some(text=>text.includes('北港')));
+                assert(bodies.some(text=>text.includes('沈梨')));
+            }
+            if (count===2) assert(bodies.some(text=>text.includes('冬夜来信')));
+            outputs.push(bodies);
+        }
+        assert.deepEqual(outputs[0],outputs[1]);
+    }
+    console.log('Sample live vs exported JSON native scan passed');
 }

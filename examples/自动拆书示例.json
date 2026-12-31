@@ -1,0 +1,38 @@
+{
+  "entries": {
+    "0": {
+      "uid": 0,
+      "key": [],
+      "keysecondary": [],
+      "comment": "[拆书] 北港信使 · 自动拆书示例",
+      "content": "【核心】你是送信人，必须亲手交付信件。\n【人物：沈梨】\n别名：阿梨、银镜\n她在桥边替人修复旧信。\n【地点：北港】\n又称旧码头。渡船在日落前开航。\n【地点：花市】\n清晨开市，卖花人只收铜币。\n【事件：冬夜来信】\n关键词：蓝色信封、#旧约\n信封里藏着第二张船票。",
+      "constant": true,
+      "vectorized": false,
+      "selective": true,
+      "selectiveLogic": 0,
+      "addMemo": true,
+      "order": 100,
+      "position": 0,
+      "disable": false,
+      "ignoreBudget": false,
+      "excludeRecursion": false,
+      "preventRecursion": false,
+      "delayUntilRecursion": 0,
+      "probability": 100,
+      "useProbability": true,
+      "depth": 4,
+      "group": "",
+      "groupOverride": false,
+      "groupWeight": 100,
+      "scanDepth": null,
+      "caseSensitive": null,
+      "matchWholeWords": null,
+      "automationId": "",
+      "role": 0,
+      "sticky": null,
+      "cooldown": null,
+      "delay": null,
+      "triggers": []
+    }
+  }
+}
