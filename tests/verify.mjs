@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { optimizeLore, savingDefaults, protectedSources } from '../savings.js';
 import { run } from '../setup.mjs';
 import { prepare, createScan, defaults, bridge, searchText, screenInitial, screenNext } from '../engine.js';
 
@@ -51,15 +52,23 @@ fs.writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'sillytave
 fs.writeFileSync(file,source);
 run('install',root);
 assert.equal(fs.readFileSync(file,'utf8'),source);
-run('enhance',root);
-const patched = fs.readFileSync(file,'utf8');
-assert.throws(()=>run('enhance',root));
-fs.appendFileSync(file,'\n// later user change');
-assert.throws(()=>run('restore',root));
-fs.writeFileSync(file,patched);
-run('restore',root);
-assert.equal(fs.readFileSync(file,'utf8'),source);
-console.log('Installer, overwrite guard and byte-for-byte restore passed');
+assert(fs.existsSync(path.join(dir,'extensions','third-party','SillyTavern-WorldBook-Boost','savings.js')));
+let patched = null;
+if (/^1\.1[3-9]\./.test(version)) {
+    run('enhance',root);
+    patched = fs.readFileSync(file,'utf8');
+    assert.throws(()=>run('enhance',root));
+    fs.appendFileSync(file,'\n// later user change');
+    assert.throws(()=>run('restore',root));
+    fs.writeFileSync(file,patched);
+    run('restore',root);
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    console.log('Installer, overwrite guard and byte-for-byte restore passed');
+} else {
+    assert.throws(()=>run('enhance',root));
+    console.log('Ordinary installer and unsupported enhanced-version check passed');
+}
+fs.rmSync(root,{recursive:true,force:true});
 
 const book = Array.from({length:650},(_,uid)=>({
     uid, world:'试验', order:1000-uid, key:['海港'+uid+'号','南山'+uid+'号','码头'+uid+'号','哨所'+uid+'号'],
@@ -86,7 +95,9 @@ function section(text,a,b) {
     assert(i>=0 && j>i,a);
     return text.slice(i,j).replace(/^export /gm,'');
 }
-async function check(src, mode, max, min=0) {
+async function check(src, mode, max, min=0, economy='off') {
+    let savings;
+    const protectedIds = protectedSources([book]);
     let macros=0, tokens=0, loops=0;
     let entries=structuredClone(book);
     const supportsRounds=src.includes('event_types.WORLDINFO_SCAN_DONE, args');
@@ -102,14 +113,24 @@ async function check(src, mode, max, min=0) {
     globalThis[bridge] = c=>createScan(c,{...defaults,enabled:mode!=='off'},m);
     const env={
         getContext:()=>ctx, chat_metadata:{}, shouldWIAddPrompt:false, regex_placement:{},
-        eventSource:{emit:async(_,data)=>{loops++;if(screen) screenNext(data,true);}},event_types:{}, getSortedEntries:async()=>entries,
+        eventSource:{emit:async(_,data)=>{
+            loops++;
+            if(screen) screenNext(data,true);
+            if(economy !== 'off' && data.state.next === 0) {
+                savings = optimizeLore(data.activated.entries, {...savingDefaults,savings:economy},
+                    chat.map(mes=>({mes})).reverse(), protectedIds);
+            }
+        }},event_types:{}, getSortedEntries:async()=>entries,
         getRegexedString:s=>s, sortFn:(a,b)=>b.order-a.order, escapeRegex:s=>s, MAX_SCAN_DEPTH:1000,
         substituteParams:s=>{macros++;return s.replaceAll('{{char}}','小明');},
         getTokenCountAsync:async s=>{tokens++;return s.length?Buffer.byteLength(s)+6:0;},
         console:{log(){},debug(){},warn(){},error:console.error},
     };
     const body=[
-        section(src,'export const world_info_insertion_strategy','const WI_ENTRY_HEADER_TEMPLATE'),
+        src.includes('export { CHARACTER_FILTER_STATES')
+            ? section(src,'export const world_info_insertion_strategy','export { CHARACTER_FILTER_STATES') +
+              section(src,'export const scan_state','const WI_ENTRY_HEADER_TEMPLATE')
+            : section(src,'export const world_info_insertion_strategy','const WI_ENTRY_HEADER_TEMPLATE'),
         section(src,'export let world_info =','const saveWorldDebounced'),
         section(src,'class WorldInfoBuffer','export function getWorldInfoSettings'),
         section(src,'export const world_info_position','export const wi_anchor_position'),
@@ -120,11 +141,13 @@ async function check(src, mode, max, min=0) {
     const execute = new Function(...Object.keys(env),body)(...Object.values(env));
     const result=await execute(chat,max,false,{scenario:'海风',trigger:'normal'});
     const ids=Array.from(result.allActivatedEntries,e=>e.uid);
+    if (economy !== 'off') return { savings, ids, result };
     return { signature:[ids,result.worldInfoBefore,result.worldInfoAfter,loops], macros,tokens,loops,active:ids.length,...m };
 }
 for (const max of [65536,1024]) {
     const base=await check(source,'base',max);
     for (const mode of ['base','normal','screen','recursive','enhanced','off']) {
+        if (!patched && ['enhanced','off'].includes(mode)) continue;
         const data=await check(['enhanced','off'].includes(mode)?patched:source,mode,max);
         assert.deepEqual(data.signature,base.signature);
         if(mode==='off') assert.equal(data.macros,base.macros);
@@ -168,4 +191,45 @@ if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
         assert.deepEqual((await check(source,mode,65536,121)).signature,expanded.signature);
     }
     console.log('Depth expansion and recursion passed');
+}
+
+if (source.includes('event_types.WORLDINFO_SCAN_DONE, args')) {
+    const entry = (uid, content, extra={}) => ({
+        world:'采集', uid, order:1000-uid, position:0, role:0, decorators:[], hash:uid,
+        key:['北港'], content, ...extra,
+    });
+    book.splice(0,book.length,
+        entry(0,'核心设定不可更改。',{constant:true}),
+        entry(1,'【核心】送信。\n【北港】找船。\n【花市】买花。',{constant:true,comment:'[分块]'}),
+        entry(2,'联络人是小青。'),entry(3,'联络人是小青。'),
+        entry(4,'不能丢的提醒。',{comment:'[保留]'}),
+        entry(5,'要找灯塔。',{key:['小青']}),
+        entry(6,'{{char}}的特殊规则。'),
+    );
+    const unchanged = structuredClone(book);
+    chat.splice(0,chat.length,'准备去北港。');
+    for(const src of [source,patched].filter(Boolean)) {
+        const base=await check(src,'normal',65536);
+        const preview=await check(src,'normal',65536,0,'preview');
+        assert.deepEqual(preview.ids,base.signature[0]);
+        assert.equal(preview.result.worldInfoBefore,base.signature[1]);
+        assert.equal(preview.result.worldInfoAfter,base.signature[2]);
+        assert.equal(preview.result.WIDepthEntries.length,0);
+        const {savings,result}=await check(src,'normal',65536,0,'on');
+        assert.equal(savings.duplicates,1);
+        assert.equal(savings.blocks,1);
+        assert.equal(savings.after,preview.savings.after);
+        assert(result.worldInfoBefore.includes('核心设定不可更改。'));
+        assert(result.worldInfoBefore.includes('不能丢的提醒。'));
+        assert(result.worldInfoBefore.includes('小明的特殊规则。'));
+        assert(result.worldInfoBefore.includes('找船。'));
+        assert(!result.worldInfoBefore.includes('花市'));
+        assert(!result.worldInfoBefore.includes('联络人'));
+        assert.equal(result.WIDepthEntries.length,1);
+        const tail=result.WIDepthEntries[0];
+        assert.deepEqual([tail.depth,tail.role],[1,0]);
+        assert.deepEqual(tail.entries.sort(),['联络人是小青。','要找灯塔。'].sort());
+        assert.deepEqual(book,unchanged);
+        console.log('Final scan, recursion, preview and depth checks passed',savings.before,savings.after);
+    }
 }

@@ -4,3 +4,43 @@
   line-height: 1.7; white-space: pre-line; }
 #worldbook-boost small { display: block; opacity: .8; line-height: 1.5; }
 #worldbook-boost select { margin: .25em 0; }
+
+#worldbook-boost .wbb-saver {
+  --wbb-tint: color-mix(in srgb, currentColor 8%, transparent);
+  margin: .75em 0 1em;
+  padding: .85em;
+  background: var(--wbb-tint);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#worldbook-boost .wbb-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+#worldbook-boost .wbb-switch, #worldbook-boost .wbb-meters, #worldbook-boost .wbb-pair {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin: 10px 0;
+}
+#worldbook-boost .wbb-switch button {
+  min-height: 42px; margin: 0; padding: 5px 2px; font: inherit; font-size: .9em;
+  background: var(--wbb-tint); border: 1px solid transparent;
+  border-radius: 9px; color: inherit; text-shadow: none; cursor: pointer;
+}
+#worldbook-boost .wbb-switch button[aria-pressed="true"] {
+  background: #ffc8da; color: #552039; font-weight: 650; border-color: #e993b1;
+}
+#worldbook-boost .wbb-switch button:disabled { opacity: .55; cursor: default; }
+#worldbook-boost .wbb-meters > div { display: grid; align-content: start; text-align: center; padding: 6px 0; }
+#worldbook-boost .wbb-meters small { font-size: .77em; }
+#worldbook-boost .wbb-meters strong { font-size: 1.12em; margin-top: 4px; }
+#worldbook-boost .wbb-track { height: 5px; overflow: hidden; background: var(--wbb-tint); border-radius: 8px; }
+#worldbook-boost .wbb-track span { display: block; height: 100%; background: #da719a; }
+#worldbook-boost .wbb-report { font-size: .91em; line-height: 1.7; white-space: pre-line; margin: 10px 0; }
+#worldbook-boost .wbb-pair { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+#worldbook-boost .wbb-pair label { display: block; min-width: 0; font-size: .9em; }
+#worldbook-boost .wbb-pair .text_pole {
+  box-sizing: border-box; display: block; width: 100%; min-width: 0; min-height: 40px;
+  margin: 6px 0 0; padding: 6px; border-radius: 7px; font-size: 16px;
+}
+#worldbook-boost .wbb-saver details { border-top: 1px solid var(--wbb-tint); padding: 4px 0; }
+#worldbook-boost .wbb-saver summary { cursor: pointer; padding: 9px 0; font-size: .95em; }
+#worldbook-boost .wbb-saver .checkbox_label { margin: 8px 0; }
+#worldbook-boost .wbb-tools[hidden] { display: none; }

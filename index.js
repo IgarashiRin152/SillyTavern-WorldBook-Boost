@@ -1,5 +1,6 @@
 import * as wi from '../../../world-info.js';
 import { bridge, defaults, createScan, prepare, screenInitial, screenNext, searchText } from './engine.js';
+import { savingDefaults, savingOptions, optimizeLore, protectedSources, measurePrompt, estimateBill } from './savings.js';
 
 const host = globalThis;
 const doc = host.document;
@@ -7,7 +8,7 @@ const getContext = () => host.SillyTavern.getContext();
 const subscriptions = [];
 const { eventSource, eventTypes: events, extensionSettings } = getContext();
 const enhanced = wi.worldBookBoostVersion === 1;
-const settings = extensionSettings.worldBookBoost = { ...defaults, ...extensionSettings.worldBookBoost };
+const settings = extensionSettings.worldBookBoost = { ...defaults, ...savingDefaults, ...extensionSettings.worldBookBoost };
 const now = () => host.performance.now();
 const totals = () => ({ plain: 0, reused: 0, skipped: 0 });
 let current, last, previous, panel;
@@ -19,7 +20,7 @@ const hasRounds = !!events.WORLDINFO_SCAN_DONE;
 // clone it. Read only when the corresponding world info has finished loading.
 if (standalone) {
     host.worldBookBoostCaptureChat = (chat) => {
-        if (current && !enhanced && settings.enabled && settings.screen && hasRounds) {
+        if (current && hasRounds && ((!enhanced && settings.enabled && settings.screen) || current.economy)) {
             current.chat = chat;
         }
     };
@@ -42,9 +43,13 @@ if (enhanced) {
     };
 }
 
-on('GENERATION_STARTED', (_type, _opts, dry) => {
+on('GENERATION_STARTED', (type, _opts, dry) => {
     if (dry) return;
+    const options = savingOptions(settings);
+    const eligible = hasRounds && options.savings !== 'off' &&
+        ['normal', 'regenerate', 'swipe', 'continue', '', undefined].includes(type);
     current = {
+        economy: eligible ? options : null,
         start: now(), stats: totals(), saved: 0, total: 0, active: 0, loops: 0, ms: 0,
         requests: 0, tokenMs: 0, enabled: settings.enabled, rounds: [], screened: 0,
     };
@@ -54,6 +59,7 @@ on('GENERATION_STARTED', (_type, _opts, dry) => {
 on('WORLDINFO_ENTRIES_LOADED', data => {
     const lists = [data.globalLore, data.characterLore, data.chatLore, data.personaLore];
     if (current) {
+        if (current.economy) current.protectedIds = protectedSources(lists);
         current.scanStart = now();
         current.firstStart ??= current.scanStart;
         current.beforeCount = 0;
@@ -66,7 +72,7 @@ on('WORLDINFO_ENTRIES_LOADED', data => {
     }
     if (current?.chat) {
         const chat = current.chat;
-        delete current.chat;
+        if (!current.economy) delete current.chat;
         if (!settings.enabled || !settings.screen || enhanced || !standalone ||
             !hasRounds || wi.scan_state?.RECURSION !== 2 ||
             !wi.checkWorldInfo?.toString().includes('WORLDINFO_SCAN_DONE')) return;
@@ -85,10 +91,17 @@ on('WORLDINFO_SCAN_DONE', data => {
     if (stop) state.next = 0;
     const nextCount = screenNext(data, !enhanced && settings.enabled && settings.screen);
     if (!current || !state) return;
+    if (current.economy && !current.savingsReport && state.next === 0 && settings.enabled &&
+        settings.savings === current.economy.savings) {
+        const chat = current.chat ?? getContext().chat;
+        current.savingsReport = optimizeLore(data.activated?.entries, current.economy, chat, current.protectedIds);
+        delete current.chat;
+        delete current.protectedIds;
+    }
     current.limited ||= stop;
     current.overflow ||= data.budget?.overflowed;
     current.loops++;
-    current.active = data.activated?.entries?.size ?? 0;
+    current.active = current.savingsReport?.activated ?? data.activated?.entries?.size ?? 0;
     if (current.scanStart != null) {
         const end = now();
         const elapsed = end - current.scanStart;
@@ -120,9 +133,16 @@ if (typeof jq === 'function') {
     });
 }
 
-function finish(complete) {
+function finish(complete, data) {
     if (!current) return;
     delete current.chat;
+    delete current.protectedIds;
+    if (complete && current.economy && !current.savingsReport && current.total === 0) {
+        current.savingsReport = optimizeLore(new Map(), current.economy, getContext().chat);
+    }
+    if (complete && current.economy && current.savingsReport) {
+        current.promptStats = measurePrompt(data, last?.promptStats);
+    }
     if (complete) current.elapsed = now() - current.start;
     // Resource Timing also covers fetch and XHR outside jQuery. Report
     // separately since these observations can describe the same request.
@@ -131,21 +151,79 @@ function finish(complete) {
         current.rounds.some(t => x.startTime >= t.start && x.startTime <= t.end));
     current.resources = tokens.length;
     current.resourceMs = tokens.reduce((sum,x) => sum + x.duration,0);
-    previous = last;
+    previous = last ? { elapsed: last.elapsed, enabled: last.enabled } : null;
     last = current;
     current = null;
     render();
 }
-on('GENERATE_AFTER_DATA', (_data, dry) => { if (!dry) finish(true); });
+on('GENERATE_AFTER_DATA', (data, dry) => { if (!dry) finish(true, data); });
 on('GENERATION_STOPPED', () => finish(false));
 on('GENERATION_ENDED', () => finish(false));
 on('CHAT_CHANGED', () => { current = last = previous = null; render(); });
 
 const duration = t => t == null ? '—' : t < 1000 ? Math.round(t) + ' ms' : (t / 1000).toFixed(2) + ' 秒';
 const label = run => run.enabled ? '开启' : '关闭';
+function renderSavings(run) {
+    const root = panel.querySelector('.wbb-saver');
+    const mode = savingOptions(settings).savings;
+    const enabled = hasRounds && mode !== 'off';
+    root.querySelectorAll('[data-savings]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.savings === mode));
+        button.disabled = !settings.enabled || !hasRounds;
+    });
+    root.querySelector('.wbb-tools').hidden = !enabled;
+    root.querySelector('.wbb-hint').textContent = !hasRounds ? '当前酒馆缺少逐轮扫描事件。'
+        : !settings.enabled ? '请先开启优化。'
+        : mode === 'off' ? '默认关闭。建议先预览一次，设置对所有角色生效。'
+        : mode === 'preview' ? '只计算方案，不删减或移动本轮条目。发送消息仍会计费。'
+        : '所有角色生效。可能略过部分设定，关闭后下一轮恢复。';
+    if (!enabled) {
+        root.querySelector('.wbb-report').textContent = '';
+        return;
+    }
+    root.querySelector('.wbb-price-name').textContent = settings.charge === 'flat' ? '每次价格' : '每百万输入';
+    const report = run?.savingsReport?.mode === mode ? run.savingsReport : null;
+    const saved = report ? Math.max(0, report.before - report.after) : 0;
+    const ratio = report?.before ? Math.round(100 * saved / report.before) : 0;
+    for (const [key, value] of Object.entries({ before: report?.before, after: report?.after, saved })) {
+        root.querySelector('[data-stat="' + key + '"]').textContent = report ? value.toLocaleString('zh-CN') : '—';
+    }
+    root.querySelector('.wbb-track span').style.width = ratio + '%';
+    const output = root.querySelector('.wbb-report');
+    if (!report) {
+        output.textContent = run === current && current ? '正在组装…' : '发送一条普通消息后查看世界书用量。';
+        return;
+    }
+    const rows = [
+        (report.mode === 'preview' ? '上次预览' : '本轮方案') + ' · 世界书约省 ' + ratio + '%',
+        '略过 ' + report.blocks + ' 块 · 重复 ' + report.duplicates + ' 条 · 超预算 ' + report.trimmed + ' 条',
+        '保护 ' + report.protected + ' 条 · 后移 ' + report.moved + ' 条',
+    ];
+    if (report.duplicates && report.before) {
+        rows.push('去重约少发 ' + report.duplicateTokens + ' Token，占原世界书 ' +
+            (100 * report.duplicateTokens / report.before).toFixed(1) + '%');
+    }
+    if (report.affected.length) rows.push('涉及条目（最多 8 个） ' + report.affected.join('、'));
+    if (report.missing && report.before) rows.push('未取得近期消息，本轮保留原文。');
+    if (report.over) rows.push('需保留的内容超过软上限，已保留完整条目。');
+    if (run.promptStats) {
+        const match = run.promptStats.prefix;
+        rows.push('组装输入约 ' + run.promptStats.tokens.toLocaleString('zh-CN') + ' Token');
+        rows.push(match == null ? '首轮暂无前缀对比' : '与上一轮相同的开头约占 ' + match + '%');
+    }
+    const bill = estimateBill(report, run.promptStats, settings);
+    const money = n => Number(n.toFixed(6)).toString();
+    if (bill) {
+        if (bill.flat) rows.push('每次 ' + money(bill.amount) + ' · 按次计价，省 0');
+        else rows.push((run.promptStats ? '方案输入约 ' : '仅世界书约 ') + money(bill.amount) + ' · 预计省 ' + money(bill.saved));
+    } else rows.push('展开费用试算并填写单价，即可估算输入花费。');
+    output.textContent = rows.join('\n');
+}
+
 function render() {
     if (!panel) return;
     const r = current || last;
+    renderSavings(r);
     const output = panel.querySelector('output');
     if (!r) {
         output.textContent = '发送一条消息后，这里会显示组装耗时。';
@@ -194,6 +272,45 @@ function mount() {
       </div>
       <div class="inline-drawer-content">
         <label class="checkbox_label"><input type="checkbox" data-key="enabled">开启优化（关闭后仍计时）</label>
+        <section class="wbb-saver">
+          <div class="wbb-title"><b>省钱模式</b><small>世界书 · 本地估算</small></div>
+          <div class="wbb-switch" role="group" aria-label="省钱模式">
+            <button type="button" data-savings="off">关闭</button>
+            <button type="button" data-savings="preview">仅预览</button>
+            <button type="button" data-savings="on">启用</button>
+          </div>
+          <small class="wbb-hint"></small>
+          <div class="wbb-tools" hidden>
+            <div class="wbb-meters" aria-live="polite">
+              <div><small>世界书原量</small><strong data-stat="before">—</strong></div>
+              <div><small>预计保留</small><strong data-stat="after">—</strong></div>
+              <div><small>预计少发</small><strong data-stat="saved">—</strong></div>
+            </div>
+            <div class="wbb-track"><span></span></div>
+            <div class="wbb-report" role="status"></div>
+            <details>
+              <summary>分块与预算</summary>
+              <div class="wbb-pair">
+                <label>最近消息数<input type="number" class="text_pole" min="1" max="20" step="1" inputmode="numeric" data-key="recentDepth"></label>
+                <label>软上限 · Token<input type="number" class="text_pole" min="0" max="1000000" step="1" inputmode="numeric" data-key="softLimit"></label>
+              </div>
+              <small>0 表示不限。优先保留最近提到和顺序值高的条目，超出预算可能漏设定。不会截断单条正文。</small>
+              <label class="checkbox_label"><input type="checkbox" data-key="sliceBooks">智能分块</label>
+              <label class="checkbox_label"><input type="checkbox" data-key="deduplicate">去除同位置的重复条目</label>
+              <label class="checkbox_label"><input type="checkbox" data-key="moveLore">缓存优化 · 动态条目后移</label>
+              <small>后移至聊天深度 1，可能改变权重。需要固定的条目在备注加 [保留]。常驻条目只有备注加 [分块] 才会按标题筛选。</small>
+            </details>
+            <details>
+              <summary>费用试算</summary>
+              <div class="wbb-pair">
+                <label>计价方式<select class="text_pole" data-key="charge"><option value="tokens">按量</option><option value="flat">按次</option></select></label>
+                <label><span class="wbb-price-name"></span><input class="text_pole" type="number" inputmode="decimal" min="0" step="any" placeholder="填入单价" data-key="unitPrice"></label>
+              </div>
+              <small>使用你的计价单位。按未命中估算纯文本输入，不含回复、工具和缓存折扣。按次价不会因缩短输入降低。</small>
+            </details>
+            <small>数字均为估算。前缀相同不代表上游命中缓存，实际用量以服务商账单为准。</small>
+          </div>
+        </section>
         <label class="checkbox_label"><input type="checkbox" data-key="plain"><span class="wbb-plain"></span></label>
         <label class="checkbox_label wbb-screen"><input type="checkbox" data-key="screen">预筛普通关键词，减少重复扫描</label>
         <label class="checkbox_label wbb-budget"><input type="checkbox" data-key="budget">预算充足时减少 GPT 分词请求</label>
@@ -210,26 +327,45 @@ function mount() {
       </div>
     </div>`;
     panel.querySelector('.wbb-mode').textContent = enhanced ? '增强版' : '普通版';
-    panel.querySelector('.wbb-mode').textContent += ' 1.1.0';
+    panel.querySelector('.wbb-mode').textContent += ' 1.2.0';
     if (enhanced || !hasRounds) panel.querySelector('.wbb-screen').remove();
     panel.querySelector('.wbb-plain').textContent = enhanced ? '跳过普通关键词的宏处理' : '合并纯中文、数字主关键词';
     if (!enhanced) panel.querySelector('.wbb-budget').remove();
     if (!hasRounds) {
-        panel.querySelector('select').parentElement.remove();
-        panel.querySelector('small').textContent = '本版本酒馆未提供逐轮扫描事件，预筛和限轮不可用。';
+        panel.querySelector('[data-key=rounds]').parentElement.remove();
+        panel.querySelector('output').previousElementSibling.textContent = '本版本酒馆未提供逐轮扫描事件，预筛和限轮不可用。';
     }
+    panel.querySelectorAll('[data-savings]').forEach(button => button.addEventListener('click', () => {
+        settings.savings = button.dataset.savings;
+        if (current) current.economy = null;
+        last = previous = null;
+        getContext().saveSettingsDebounced();
+        render();
+    }));
     const fields = panel.querySelectorAll('[data-key]');
+    function fieldKey(field) {
+        return field.dataset.key === 'unitPrice' && settings.charge === 'flat' ? 'flatPrice' : field.dataset.key;
+    }
     function sync() {
         fields.forEach(field => {
-            const key = field.dataset.key;
+            const key = fieldKey(field);
             if (field.type === 'checkbox') field.checked = !!settings[key];
             else field.value = String(settings[key]);
             field.disabled = key !== 'enabled' && !settings.enabled;
         });
     }
     fields.forEach(field => field.addEventListener('change', () => {
-        settings[field.dataset.key] = field.type === 'checkbox' ? field.checked : Number(field.value);
+        const key = fieldKey(field);
+        if (field.type === 'checkbox') settings[key] = field.checked;
+        else if (key === 'charge') settings.charge = field.value;
+        else if ((key === 'unitPrice' || key === 'flatPrice') && !field.value) settings[key] = '';
+        else if (field.value && field.checkValidity()) settings[key] = Number(field.value);
+        if (!settings.enabled) {
+            if (current) current.economy = null;
+            last = previous = null;
+        }
         sync();
+        render();
         getContext().saveSettingsDebounced();
     }));
     parent.append(panel);
